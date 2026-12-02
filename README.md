@@ -11,7 +11,7 @@
 - **Base:** `survivor` (TidyTuesday 2021-06-01 — pacote `survivoR`)
 
 ## Links do Projeto
-- **Aplicativo Shiny:** *Em desenvolvimento*
+- **Aplicativo Shiny:** [Link para o aplicativo](https://kpri.shinyapps.io/Survivor/)
 - **Vídeo de Apresentação (YouTube):** *Em desenvolvimento*
 
 ## Declaração de Uso de Inteligência Artificial

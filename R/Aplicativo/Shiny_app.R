@@ -1131,6 +1131,616 @@ mod_elenco_server <- function(id, dados) {
   })
 }
 
+# ==== PARTES DOS COLEGAS: Disputa nas finais e Novatos vs. Veteranos ====
+
+# ---------- dados: disputa nas finais ----------
+resumo_finais <- jury_votes %>%
+  group_by(season, season_name, finalist) %>%
+  summarise(votos = sum(vote), .groups = "drop") %>%
+  group_by(season, season_name) %>%
+  summarise(
+    n_finalistas = n(),
+    formato_final = ifelse(n_finalistas == 2, "Final 2", "Final 3"),
+    total_votos = sum(votos),
+    votos_vencedor = max(votos),
+    votos_segundo = sort(votos, decreasing = TRUE)[2],
+    margem = votos_vencedor - votos_segundo,
+    pct_vencedor = round((votos_vencedor / total_votos) * 100, 1),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    tipo_vitoria = case_when(
+      pct_vencedor == 100 ~ "Unânime (100%)",
+      margem == 1 ~ "Apertada (dif. de 1 voto)",
+      TRUE ~ "Normal"
+    )
+  )
+
+# ---------- dados: novatos vs. veteranos ----------
+elenco_status <- castaways %>%
+  arrange(season, order) %>%
+  group_by(season, season_name, full_name) %>%
+  slice_tail(n = 1) %>% # remover duplicatas
+  ungroup() %>%
+  arrange(full_name, season) %>%
+  group_by(full_name) %>%
+  mutate(
+    num_participacao = row_number(),
+    status_jogador = ifelse(num_participacao == 1, "Novato", "Veterano")
+  ) %>%
+  ungroup()
+
+resumo_vet <- elenco_status %>%
+  group_by(season, season_name) %>%
+  summarise(
+    total_elenco = n(),
+    n_novatos = sum(status_jogador == "Novato"),
+    n_veteranos = sum(status_jogador == "Veterano"),
+    pct_veteranos = round((n_veteranos / total_elenco) * 100, 1),
+    vencedor = first(full_name[result == "Sole Survivor"]),
+    vencedor_tipo = first(status_jogador[result == "Sole Survivor"]),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    tipo_temporada = case_when(
+      n_veteranos == 0 ~ "Só novatos",
+      n_novatos == 0 ~ "Só veteranos",
+      TRUE ~ "Mista"
+    )
+  )
+
+# cores desses gráficos (na paleta do app)
+cores_vitoria  <- c("Unânime (100%)"            = pal$pepper,
+                    "Apertada (dif. de 1 voto)" = pal$death,
+                    "Normal"                    = pal$specs)
+cores_vencedor <- c("Novato" = pal$death, "Veterano" = pal$pepper)
+
+# caixa de informação do plotly na paleta do app
+mt_hover <- function(p) {
+  layout(p, hoverlabel = list(bgcolor = pal$pepper, bordercolor = pal$specs,
+                              align = "left",
+                              font = list(color = pal$cartao, size = 13)))
+}
+
+# =================== MÓDULO: DISPUTA NAS FINAIS ===================
+finaisUI <- function(id) {
+  ns <- NS(id)
+  div(
+    class = "p-3 mt-caixas",
+    mt_css,
+    layout_columns(
+      col_widths = c(4, 8),
+      
+      # coluna esquerda: filtros
+      card(
+        mt_titulo("Filtros"),
+        card_body(
+          sliderInput(
+            inputId = ns("f_temporadas"),
+            label = "Temporadas",
+            min = min(resumo_finais$season), max = max(resumo_finais$season),
+            value = range(resumo_finais$season), step = 1, sep = ""
+          ),
+          checkboxGroupInput(
+            inputId = ns("f_formato"),
+            label = "Formato da Final:",
+            choices = c("Final 2", "Final 3"),
+            selected = c("Final 2", "Final 3")
+          )
+        )
+      ),
+      
+      # coluna direita: caixas de valor, gráficos e tabela
+      layout_columns(
+        col_widths = 12,
+        layout_columns(
+          fill = FALSE,
+          value_box("Temporadas no filtro", textOutput(ns("vb_n")), theme = "primary"),
+          value_box("Média % do vencedor", textOutput(ns("vb_media")), theme = "secondary"),
+          value_box("Unânimes | Apertadas", textOutput(ns("vb_extremos")), theme = "dark")
+        ),
+        card(
+          mt_titulo("Percentual de votos do vencedor por temporada"),
+          card_body(
+            p(class = "text-muted",
+              "Passe o mouse sobre as barras para ver o placar e a diferença para o 2° lugar."),
+            plotlyOutput(ns("graf_temporadas"))
+          ),
+          full_screen = TRUE
+        ),
+        card(
+          mt_titulo("Distribuição por tipo de vitória"),
+          card_body(
+            p(class = "text-muted",
+              "Compare Final com 2 ou 3 participantes no filtro ao lado para ver como muda a taxa de vitórias unânimes e apertadas."),
+            plotlyOutput(ns("graf_tipos"))
+          ),
+          full_screen = TRUE
+        ),
+        card(
+          mt_titulo("Detalhamento das finais"),
+          card_body(DTOutput(ns("tabela_finais"))),
+          full_screen = TRUE
+        )
+      )
+    )
+  )
+}
+
+finaisServer <- function(id) {
+  moduleServer(id, function(input, output, session) {
+    
+    dados_filtrados <- reactive({
+      resumo_finais %>%
+        filter(
+          season >= input$f_temporadas[1],
+          season <= input$f_temporadas[2],
+          formato_final %in% input$f_formato
+        )
+    })
+    
+    # Kpis
+    output$vb_n <- renderText({
+      nrow(dados_filtrados())
+    })
+    
+    output$vb_media <- renderText({
+      df <- dados_filtrados()
+      req(nrow(df) > 0)
+      paste0(round(mean(df$pct_vencedor), 1), "%")
+    })
+    
+    output$vb_extremos <- renderText({
+      df <- dados_filtrados()
+      req(nrow(df) > 0)
+      paste0(sum(df$pct_vencedor == 100), " | ", sum(df$margem == 1))
+    })
+    
+    # Gráfico 1: colunas por temporada
+    output$graf_temporadas <- renderPlotly({
+      df <- dados_filtrados()
+      req(nrow(df) > 0)
+      
+      p <- ggplot(df) +
+        aes(
+          x = season,
+          y = pct_vencedor,
+          fill = tipo_vitoria,
+          text = paste0(
+            "<b>Temporada ", season, ": ", season_name, "</b><br>",
+            "Formato: ", formato_final, "<br>",
+            "Tipo: ", tipo_vitoria, "<br>",
+            "Vencedor: ", pct_vencedor, "% (", votos_vencedor, " de ", total_votos, " votos)<br>",
+            "Diferença p/ 2º lugar: ", margem, " voto(s)"
+          )
+        ) +
+        geom_col() +
+        scale_fill_manual(values = cores_vitoria) +
+        labs(
+          x = "Temporada",
+          y = "% de votos do vencedor",
+          fill = "Tipo de vitória"
+        ) +
+        mt_tema_grafico +
+        theme(legend.position = "right")
+      
+      ggplotly(p, tooltip = "text") %>% mt_hover()
+    })
+    
+    # Gráfico 2: barras horizontais
+    output$graf_tipos <- renderPlotly({
+      df <- dados_filtrados()
+      req(nrow(df) > 0)
+      
+      resumo_tipos <- df %>%
+        count(tipo_vitoria) %>%
+        mutate(pct = round((n / sum(n)) * 100, 1))
+      
+      p <- ggplot(resumo_tipos) +
+        aes(
+          x = reorder(tipo_vitoria, pct),
+          y = pct,
+          fill = tipo_vitoria,
+          text = paste0(
+            "<b>", tipo_vitoria, "</b><br>",
+            n, " temporadas (", pct, "%)"
+          )
+        ) +
+        geom_col() +
+        coord_flip() +
+        scale_fill_manual(values = cores_vitoria) +
+        labs(
+          x = "",
+          y = "Porcentagem de temporadas (%)",
+          fill = "Tipo de vitória"
+        ) +
+        mt_tema_grafico +
+        theme(legend.position = "right")
+      
+      ggplotly(p, tooltip = "text") %>% mt_hover()
+    })
+    
+    # Tabela interativa DT
+    output$tabela_finais <- renderDT({
+      df <- dados_filtrados()
+      req(nrow(df) > 0)
+      
+      tab <- df %>%
+        arrange(season) %>%
+        select(
+          "Temporada"       = season,
+          "Nome"            = season_name,
+          "Formato"         = formato_final,
+          "Jurados"         = total_votos,
+          "Votos vencedor"  = votos_vencedor,
+          "Margem"          = margem,
+          "% Vencedor"      = pct_vencedor,
+          "Tipo de vitória" = tipo_vitoria
+        )
+      
+      datatable(tab, rownames = FALSE, class = "hover compact", options = opcoes_dt)
+    })
+  })
+}
+
+# =================== MÓDULO: NOVATOS VS. VETERANOS ===================
+veteranosUI <- function(id) {
+  ns <- NS(id)
+  div(
+    class = "p-3 mt-caixas",
+    mt_css,
+    layout_columns(
+      col_widths = c(4, 8),
+      
+      # coluna esquerda: filtros
+      card(
+        mt_titulo("Filtros"),
+        card_body(
+          sliderInput(
+            inputId = ns("vet_temp"),
+            label = "Temporadas",
+            min = min(resumo_vet$season), max = max(resumo_vet$season),
+            value = range(resumo_vet$season), step = 1, sep = ""
+          ),
+          checkboxGroupInput(
+            inputId = ns("vet_tipo"),
+            label = "Tipo de temporada",
+            choices = c("Só novatos", "Mista", "Só veteranos"),
+            selected = c("Só novatos", "Mista", "Só veteranos")
+          )
+        )
+      ),
+      
+      # coluna direita: caixas de valor, gráfico e tabela
+      layout_columns(
+        col_widths = 12,
+        layout_columns(
+          fill = FALSE,
+          value_box("Temporadas no filtro", textOutput(ns("vet_vb_n")), theme = "primary"),
+          value_box("Veteranos campeões", textOutput(ns("vet_vb_mistas")),
+                    p("em temporadas mistas (com novatos e veteranos)"),
+                    theme = "secondary")
+        ),
+        card(
+          mt_titulo("% de veteranos no elenco e quem venceu cada temporada"),
+          card_body(
+            p(class = "text-muted",
+              "A linha mostra a parcela de veteranos no elenco; a cor do ponto indica se o campeão foi Novato ou Veterano."),
+            plotlyOutput(ns("vet_graf_evolucao"))
+          ),
+          full_screen = TRUE
+        ),
+        card(
+          mt_titulo("Detalhamento por temporada"),
+          card_body(DTOutput(ns("vet_tabela"))),
+          full_screen = TRUE
+        )
+      )
+    )
+  )
+}
+
+veteranosServer <- function(id) {
+  moduleServer(id, function(input, output, session) {
+    
+    vet_temp_filt <- reactive({
+      req(input$vet_tipo)
+      resumo_vet %>%
+        filter(
+          season >= input$vet_temp[1],
+          season <= input$vet_temp[2],
+          tipo_temporada %in% input$vet_tipo
+        )
+    })
+    
+    output$vet_vb_n <- renderText({
+      nrow(vet_temp_filt())
+    })
+    
+    output$vet_vb_mistas <- renderText({
+      df <- vet_temp_filt() %>% filter(tipo_temporada == "Mista")
+      if (nrow(df) == 0) return("Sem mistas")
+      n_vet <- sum(df$vencedor_tipo == "Veterano", na.rm = TRUE)
+      pct <- round((n_vet / nrow(df)) * 100, 1)
+      paste0(n_vet, " de ", nrow(df), " (", pct, "%)")
+    })
+    
+    output$vet_graf_evolucao <- renderPlotly({
+      df <- vet_temp_filt()
+      req(nrow(df) > 0)
+      
+      # gráfico de linhas
+      p <- ggplot(df, aes(x = season, y = pct_veteranos)) +
+        geom_line(colour = pal$specs, linewidth = 1) +
+        geom_point(
+          aes(
+            color = vencedor_tipo,
+            text = paste0(
+              "<b>Temporada ", season, ": ", season_name, "</b><br>",
+              "Tipo: ", tipo_temporada, "<br>",
+              "Veteranos no elenco: ", n_veteranos, " de ", total_elenco, " (", pct_veteranos, "%)<br>",
+              "Campeão(ã): ", vencedor, " (<b>", vencedor_tipo, "</b>)"
+            )
+          ),
+          size = 3.5
+        ) +
+        scale_color_manual(values = cores_vencedor) +
+        labs(
+          x = "Temporada",
+          y = "% de veteranos no elenco",
+          color = "Quem venceu?"
+        ) +
+        mt_tema_grafico +
+        theme(legend.position = "right")
+      
+      ggplotly(p, tooltip = "text") %>% mt_hover()
+    })
+    
+    output$vet_tabela <- renderDT({
+      df <- vet_temp_filt()
+      req(nrow(df) > 0)
+      
+      tab <- df %>%
+        arrange(season) %>%
+        select(
+          "Temporada"      = season,
+          "Nome"           = season_name,
+          "Tipo"           = tipo_temporada,
+          "Total elenco"   = total_elenco,
+          "Novatos"        = n_novatos,
+          "Veteranos"      = n_veteranos,
+          "% Veteranos"    = pct_veteranos,
+          "Campeão(ã)"     = vencedor,
+          "Status campeão" = vencedor_tipo
+        )
+      
+      datatable(tab, rownames = FALSE, class = "hover compact", options = opcoes_dt)
+    })
+  })
+}
+
+# =================== MÓDULO: RECORDES E CURIOSIDADES ===================
+
+# vencedores (uma linha por temporada), usado em duas categorias
+rec_vencedores <- castaways %>%
+  filter(result == "Sole Survivor", !is.na(age)) %>%
+  arrange(season, order) %>%
+  group_by(season, full_name) %>%
+  slice_tail(n = 1) %>%
+  ungroup() %>%
+  transmute(rotulo  = paste0(full_name, " (T", season, ")"),
+            valor   = age,
+            detalhe = paste0("Temporada ", season, ": ", season_name))
+
+# Cada categoria tem: descrição, unidade, se o ranking é crescente e os dados
+# (colunas: rotulo, valor, detalhe)
+rec_categorias <- list(
+  
+  "Quem jogou mais temporadas" = list(
+    descricao = "Participantes que disputaram mais temporadas (cada temporada conta uma vez).",
+    unidade   = "temporadas",
+    crescente = FALSE,
+    dados = castaways %>%
+      distinct(full_name, season) %>%
+      group_by(full_name) %>%
+      summarise(valor   = n(),
+                detalhe = paste("Temporadas:", paste(sort(season), collapse = ", ")),
+                .groups = "drop") %>%
+      transmute(rotulo = full_name, valor, detalhe)
+  ),
+  
+  "Mais votos recebidos em uma temporada" = list(
+    descricao = "Quem mais recebeu votos contra si em uma única temporada.",
+    unidade   = "votos",
+    crescente = FALSE,
+    dados = castaways %>%
+      filter(!is.na(total_votes_received)) %>%
+      arrange(season, order) %>%
+      group_by(season, season_name, full_name) %>%
+      slice_tail(n = 1) %>%
+      ungroup() %>%
+      transmute(rotulo  = paste0(full_name, " (T", season, ")"),
+                valor   = total_votes_received,
+                detalhe = paste0("Temporada ", season, ": ", season_name))
+  ),
+  
+  "Mais vitórias em desafios em uma temporada" = list(
+    descricao = "Jogadores com mais vitórias em desafios numa mesma temporada (exclui o valor 'Outro').",
+    unidade   = "vitórias",
+    crescente = FALSE,
+    dados = challenges %>%
+      filter(!is.na(winners), winners != "Outro") %>%
+      distinct(season, season_name, episode, day, challenge_type, winners) %>%
+      count(season, season_name, winners, name = "valor") %>%
+      transmute(rotulo  = paste0(winners, " (T", season, ")"),
+                valor,
+                detalhe = paste0("Temporada ", season, ": ", season_name))
+  ),
+  
+  "Finais mais apertadas" = list(
+    descricao = "Temporadas em que a diferença de votos entre o vencedor e o segundo lugar foi menor.",
+    unidade   = "voto(s) de diferença",
+    crescente = TRUE,
+    dados = resumo_finais %>%
+      left_join(mt_temporadas %>% select(season, full_name), by = "season") %>%
+      transmute(rotulo  = paste0("T", season, ": ", season_name),
+                valor   = margem,
+                detalhe = paste0("Vencedor(a): ", full_name, " - ",
+                                 votos_vencedor, " de ", total_votos, " votos"))
+  ),
+  
+  "Vitórias mais folgadas" = list(
+    descricao = "Temporadas em que o vencedor levou a maior parcela dos votos do júri.",
+    unidade   = "% dos votos",
+    crescente = FALSE,
+    dados = resumo_finais %>%
+      left_join(mt_temporadas %>% select(season, full_name), by = "season") %>%
+      transmute(rotulo  = paste0("T", season, ": ", season_name),
+                valor   = pct_vencedor,
+                detalhe = paste0("Vencedor(a): ", full_name, " - ",
+                                 votos_vencedor, " de ", total_votos, " votos"))
+  ),
+  
+  "Vencedores mais velhos" = list(
+    descricao = "Vencedores com maior idade na época da temporada.",
+    unidade   = "anos",
+    crescente = FALSE,
+    dados     = rec_vencedores
+  ),
+  
+  "Vencedores mais jovens" = list(
+    descricao = "Vencedores com menor idade na época da temporada.",
+    unidade   = "anos",
+    crescente = TRUE,
+    dados     = rec_vencedores
+  ),
+  
+  "Episódios mais vistos" = list(
+    descricao = "Episódios com maior audiência (inclui estreias, finais e reuniões).",
+    unidade   = "milhões de espectadores",
+    crescente = FALSE,
+    dados = viewers %>%
+      filter(!is.na(viewers)) %>%
+      transmute(rotulo  = paste0("T", season, " E", episode, ": ", str_trunc(title, 30)),
+                valor   = viewers,
+                detalhe = paste0("Temporada ", season, ", episódio ", episode, ": ", title))
+  )
+)
+
+# mostra inteiro sem casas e decimal com vírgula
+rec_fmt <- function(x) {
+  vapply(x, function(v) {
+    if (is.na(v)) "sem dado"
+    else if (v %% 1 == 0) as.character(v)
+    else format(round(v, 2), nsmall = 2, decimal.mark = ",")
+  }, character(1))
+}
+
+recordesUI <- function(id) {
+  ns <- NS(id)
+  div(
+    class = "p-3 mt-caixas",
+    mt_css,
+    layout_columns(
+      col_widths = c(4, 8),
+      
+      # coluna esquerda: escolha do recorde
+      card(
+        mt_titulo("Escolha o recorde"),
+        card_body(
+          selectInput(ns("categoria"), "Categoria", choices = names(rec_categorias)),
+          sliderInput(ns("top_n"), "Quantos mostrar",
+                      min = 5, max = 20, value = 10, step = 1),
+          textOutput(ns("descricao"),
+                     container = function(...) p(class = "text-muted", ...))
+        )
+      ),
+      
+      # coluna direita: caixas de valor, ranking e tabela
+      layout_columns(
+        col_widths = 12,
+        layout_columns(
+          fill = FALSE,
+          value_box("Recordista", textOutput(ns("vb_nome")), theme = "primary"),
+          value_box("Valor do recorde", textOutput(ns("vb_valor")), theme = "secondary"),
+          value_box("Empatados no topo", textOutput(ns("vb_empate")), theme = "dark")
+        ),
+        card(
+          mt_titulo("Ranking"),
+          card_body(uiOutput(ns("ui_grafico"))),
+          full_screen = TRUE
+        ),
+        card(
+          mt_titulo("Detalhes"),
+          card_body(DTOutput(ns("tabela"))),
+          full_screen = TRUE
+        )
+      )
+    )
+  )
+}
+
+recordesServer <- function(id) {
+  moduleServer(id, function(input, output, session) {
+    ns <- session$ns
+    
+    cat_atual <- reactive({
+      req(input$categoria)
+      rec_categorias[[input$categoria]]
+    })
+    
+    # ranking completo da categoria (com desempate por nome)
+    ranking <- reactive({
+      cat <- cat_atual()
+      d <- if (cat$crescente) arrange(cat$dados, valor, rotulo)
+      else arrange(cat$dados, desc(valor), rotulo)
+      d %>% mutate(posicao = row_number())
+    })
+    
+    topo <- reactive(head(ranking(), input$top_n))
+    
+    output$descricao <- renderText(cat_atual()$descricao)
+    
+    output$vb_nome  <- renderText(ranking()$rotulo[1])
+    output$vb_valor <- renderText(paste(rec_fmt(ranking()$valor[1]), cat_atual()$unidade))
+    output$vb_empate <- renderText({
+      r <- ranking()
+      sum(r$valor == r$valor[1])
+    })
+    
+    output$ui_grafico <- renderUI(
+      plotOutput(ns("g_rank"), height = mt_altura(input$top_n)))
+    
+    output$g_rank <- renderPlot({
+      d <- topo() %>%
+        mutate(rotulo   = factor(rotulo, levels = rev(rotulo)),
+               destaque = posicao == 1,
+               texto    = rec_fmt(valor))
+      
+      ggplot(d, aes(valor, rotulo, fill = destaque)) +
+        geom_col() +
+        geom_text(aes(label = texto), hjust = -0.2, colour = pal$pepper, fontface = "bold") +
+        scale_fill_manual(values = c("TRUE" = pal$pepper, "FALSE" = pal$death),
+                          guide = "none") +
+        scale_x_continuous(expand = expansion(mult = c(0, 0.15))) +
+        labs(x = cat_atual()$unidade, y = NULL) +
+        mt_tema_grafico
+    }, bg = "transparent")
+    
+    output$tabela <- renderDT({
+      d <- topo() %>%
+        transmute(
+          "Posição"  = posicao,
+          "Item"     = rotulo,
+          "Valor"    = valor,
+          "Detalhes" = detalhe
+        )
+      datatable(d, rownames = FALSE, class = "hover compact",
+                options = modifyList(opcoes_dt, list(pageLength = 10, dom = "tp")))
+    })
+  })
+}
+
 # ---------------------------------------------------------------
 # Tema (único para o app inteiro)
 # ---------------------------------------------------------------
@@ -1163,18 +1773,21 @@ ui <- page_navbar(
                     style = "color: #ffffff; font-family: 'Georgia', serif; font-size: 1.4rem; font-weight: 1000;"),
   theme = tema_survivor,
   fillable = FALSE,
-  inverse = TRUE,
   
   # Abas do Matheus --------------------------------------------------
   nav_panel("Visão geral",          overviewUI("visao")),
   nav_panel("Resumo da temporada",  resumoUI("resumo")),
   
-  # Desafios -----------------------------------------------------------
-  nav_panel("Desafios",             desafiosUI("desafios")),
+  # Desafios e finais ------------------------------------------------------
+  nav_panel("Desafios",           desafiosUI("desafios")),
+  nav_panel("Disputa nas finais", finaisUI("finais")),
   
-  # Produção das temporadas e perfil do elenco -------------------------
+  # Elenco -------------------------------------------------------------
+  nav_panel("Perfil do elenco",      mod_elenco_ui("elenco", df_castaways)),
+  nav_panel("Novatos vs. Veteranos", veteranosUI("veteranos")),
+  
+  # Produção das temporadas --------------------------------------------
   nav_panel("Produção das temporadas", mod_temporadas_ui("temporadas", df_summary)),
-  nav_panel("Perfil do elenco",        mod_elenco_ui("elenco", df_castaways)),
   
   # Audiência por episódio ---------------------------------------------
   nav_panel("Audiência por temporada",
@@ -1270,7 +1883,10 @@ ui <- page_navbar(
                 )
               )
             )
-  )
+  ),
+  
+  # Recordes e curiosidades -------------------------------------------
+  nav_panel("Recordes e curiosidades", recordesUI("recordes"))
 )
 
 # ---------------------------------------------------------------
@@ -1284,6 +1900,9 @@ server <- function(input, output, session) {
   desafiosServer("desafios")
   mod_temporadas_server("temporadas", df_summary)
   mod_elenco_server("elenco", df_castaways)
+  finaisServer("finais")
+  veteranosServer("veteranos")
+  recordesServer("recordes")
   
   # ===== Aba: audiência por temporada =====
   # Temporadas que respeitam os filtros de país e formato
